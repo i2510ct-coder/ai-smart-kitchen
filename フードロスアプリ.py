@@ -76,16 +76,15 @@ STATUS_DISCARDED = "廃棄"
 
 
 # ===== Gemini 構造化出力用のスキーマ =====
-class InventoryItemSchema(BaseModel):
-    name: str = Field(description="食材名（日本語）")
-    price: int = Field(description="数値（不明なら 0）")
-    food_type: str = Field(
-        description="'一般食品' または '防災食' または '調味料' のいずれか"
-    )
-    expiry_date: str = Field(
-        description="'YYYY-MM-DD' 形式の賞味期限（日付が読めない・不明な場合は空文字）"
-    )
+class ReceiptItemSchema(BaseModel):
+    name: str = Field(description="食材名（日本語。レシートの略称は一般的な名前に直す）")
+    price: int = Field(description="1個あたりの金額（値引き後）。不明なら 0")
+    food_type: str = Field(description="'一般食品' または '防災食' または '調味料' のいずれか")
+    expiry_date: str = Field(description="賞味期限の目安。一般食品は 'YYYY-MM-DD'、それ以外は 'YYYY-MM'")
 
+
+class ReceiptSchema(BaseModel):
+    items: list[ReceiptItemSchema]
 
 # ===== DB（Supabase の設定があればそちら。無ければローカル SQLite） =====
 ITEM_KEYS = ["id", "food_type", "name", "expiry_date", "price", "status", "closed_at"]
@@ -446,6 +445,37 @@ def analyze_audio_with_gemini(audio_bytes: bytes, mime_type: str = "audio/wav"):
         st.error(f"音声解析に失敗しました。手動で入力してください。エラー: {e}")
         return None
 
+def analyze_receipt_with_gemini(image_bytes: bytes, mime_type: str = "image/jpeg"):
+    """レシートから食品を一覧で読み取る。失敗したら None、食品が無ければ空リスト。"""
+    client = get_gemini_client()
+    if client is None:
+        return None
+
+    prompt = f"""
+レシートの画像から、購入した食品を1品ずつ読み取ってください。今日は {today_jst():%Y-%m-%d} です。
+- レジ袋、割引の行、小計・合計・税、日用品など、食品でないものは含めないでください。
+- 値引きがある商品は、値引き後の金額にしてください。
+- 同じ商品を複数買っている場合は、個数分の行に分け、金額は1個あたりにしてください。
+- 「ﾓﾔｼ」「国産鶏ﾑﾈ」のような略称は、「もやし」「鶏むね肉」のような一般的な食材名に直してください。
+- 賞味期限はレシートに書かれていないので、今日買った場合の一般的な目安を推定してください。
+  一般食品は 'YYYY-MM-DD'、防災食・調味料は 'YYYY-MM' の形式にしてください。
+"""
+    # レシートは文字が細かいので、少し大きめのまま送る
+    image_bytes, mime_type = shrink_image(image_bytes, mime_type, max_side=2000)
+    image_part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
+    try:
+        res = client.models.generate_content(
+            model=MODEL_TEXT,
+            contents=[prompt, image_part],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=ReceiptSchema,
+            ),
+        )
+        return json.loads(res.text).get("items", [])
+    except Exception as e:
+        st.error(f"レシートの解析に失敗しました。もう一度撮影してください。エラー: {e}")
+        return None
 
 def generate_recipe_with_gemini(selected_items):
     """レシピ生成。失敗してもアプリが落ちないよう、エラー文を返す。"""
@@ -945,6 +975,97 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
     with tab_register:
         st.header("食材登録")
 
+        # ── レシートでまとめて登録 ──
+        if "receipt_ver" not in st.session_state:
+            st.session_state["receipt_ver"] = 0
+
+        def _cell(v):
+            """表のセルの空欄（None / NaN）を空文字にそろえる"""
+            return "" if v is None or pd.isna(v) else str(v).strip()
+
+        with st.expander("🧾 レシートでまとめて登録"):
+            st.write("レシート全体が明るく写るように撮影してください。賞味期限はAIが目安を入れます。")
+            receipt_img = photo_input("レシートを撮影", key=f"receipt_{st.session_state['receipt_ver']}")
+            if receipt_img and st.button("レシートを読み取る", key="receipt_analyze"):
+                with st.spinner("レシートを解析中..."):
+                    found = analyze_receipt_with_gemini(receipt_img.getvalue())
+                if found:
+                    st.session_state["receipt_items"] = found
+                    st.session_state["receipt_ver"] += 1
+                    st.rerun()
+                elif found is not None:
+                    st.warning("食品が見つかりませんでした。レシート全体が写るように撮り直してください。")
+
+        if st.session_state.get("receipt_items"):
+            st.markdown("**🧾 読み取った食品**　表はそのまま書き換えられます。不要な行は「登録」のチェックを外してください。")
+            st.caption("賞味期限はAIの目安です。肉・魚はパッケージの表示を確認してください。")
+            df_r = pd.DataFrame(st.session_state["receipt_items"]).reindex(
+                columns=["name", "food_type", "price", "expiry_date"]
+            )
+            df_r["food_type"] = df_r["food_type"].where(df_r["food_type"].isin(FOOD_TYPES), "一般食品")
+            df_r.insert(0, "register", True)
+
+            edited = st.data_editor(
+                df_r,
+                key=f"receipt_editor_{st.session_state['receipt_ver']}",
+                hide_index=True,
+                use_container_width=True,
+                num_rows="dynamic",
+                column_config={
+                    "register": st.column_config.CheckboxColumn("登録", default=True),
+                    "name": st.column_config.TextColumn("食材名"),
+                    "food_type": st.column_config.SelectboxColumn(
+                        "区分", options=FOOD_TYPES, default="一般食品", required=True
+                    ),
+                    "price": st.column_config.NumberColumn("金額（円）", min_value=0, step=1, default=0),
+                    "expiry_date": st.column_config.TextColumn(
+                        "賞味期限", help="一般食品は YYYY-MM-DD、防災食・調味料は YYYY-MM"
+                    ),
+                },
+            )
+
+            rc1, rc2 = st.columns(2)
+            with rc1:
+                if st.button("✅ チェックした食品をまとめて登録", key="receipt_register",
+                             type="primary", use_container_width=True):
+                    rows, bad = [], []
+                    for _, r in edited.iterrows():
+                        if r["register"] is False:
+                            continue
+                        name_r = _cell(r["name"])
+                        ft = r["food_type"] if r["food_type"] in FOOD_TYPES else "一般食品"
+                        exp = _cell(r["expiry_date"])
+                        if ft != "一般食品" and len(exp) == 10:
+                            exp = exp[:7]  # 防災食・調味料は月まででそろえる
+                        need_len = 10 if ft == "一般食品" else 7
+                        if not name_r or len(exp) != need_len or parse_expiry(exp) is None:
+                            bad.append(name_r or "（名前なし）")
+                            continue
+                        rows.append({
+                            "food_type": ft,
+                            "name": name_r,
+                            "expiry_date": exp,
+                            "price": 0 if pd.isna(r["price"]) else int(r["price"]),
+                            "status": STATUS_STOCK,
+                            "closed_at": "",
+                        })
+                    if bad:
+                        st.error("食材名か賞味期限の形式を確認してください：" + "、".join(bad))
+                    elif not rows:
+                        st.warning("登録する食品がチェックされていません。")
+                    else:
+                        insert_many(rows)
+                        st.session_state.pop("receipt_items", None)
+                        st.session_state["receipt_ver"] += 1
+                        st.session_state["toast_msg"] = f"{len(rows)}件を在庫に登録しました"
+                        st.rerun()
+            with rc2:
+                if st.button("やめる", key="receipt_cancel", use_container_width=True):
+                    st.session_state.pop("receipt_items", None)
+                    st.session_state["receipt_ver"] += 1
+                    st.rerun()
+
+        st.write("---")
         prefill = st.session_state.get("prefill", {})
         for k in ("cam_key", "expiry_cam_key", "form_key"):
             if k not in st.session_state:
