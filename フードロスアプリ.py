@@ -233,6 +233,16 @@ def update_item(item_id, name, food_type, expiry_date, price):
         conn.close()
     _load_all_rows.clear()
 
+def delete_item(item_id):
+    """入力ミスなどで1件だけ完全に削除する（履歴にも残らない）。"""
+    if USE_SUPABASE:
+        get_supabase_client().table("inventory").delete().eq("id", item_id).execute()
+    else:
+        conn = get_conn()
+        conn.execute("DELETE FROM inventory WHERE id = ?", (item_id,))
+        conn.commit()
+        conn.close()
+    _load_all_rows.clear()
 
 def delete_all_items():
     if USE_SUPABASE:
@@ -350,7 +360,13 @@ def level_css_class(level: str) -> str:
 
 
 def days_label(days_left) -> str:
-    return "期限不明" if days_left is None else f"{days_left} 日"
+    if days_left is None:
+        return "期限不明"
+    if days_left < 0:
+        return f"{-days_left}日 過ぎてる"
+    if days_left == 0:
+        return "今日まで"
+    return f"あと {days_left} 日"
 
 
 def sort_key_days(item) -> int:
@@ -817,12 +833,15 @@ def main():
         if near_items:
             st.warning(f"⏰ もうすぐ期限の食材があるよ！このままだと {int(risk_amount)} 円がもったいない…")
             for item, days_left in sorted(near_items, key=lambda x: x[1]):
-                level = judge_threshold(item["food_type"], days_left)
-                cls = level_css_class(level)
+                cls = level_css_class(judge_threshold(item["food_type"], days_left))
                 st.markdown(
-                    f'<span class="{cls}">[{html.escape(item["food_type"])}] '
-                    f'{html.escape(item["name"])}：あと {days_left} 日'
-                    f'（期限 {html.escape(item["expiry_date"])}）</span>',
+                    f"<div class='item-card lvl-{cls}' style='margin-bottom:10px'>"
+                    f"<div class='item-meta'>"
+                    f"<b style='font-size:15px;color:#33302a'>{TYPE_EMOJI.get(item['food_type'], '🍽️')} "
+                    f"{html.escape(item['name'])}</b>"
+                    f"<span class='badge {cls}'>{days_label(days_left)}</span>"
+                    f"<span>期限 {html.escape(item['expiry_date'])}</span>"
+                    f"</div></div>",
                     unsafe_allow_html=True,
                 )
         else:
@@ -851,6 +870,16 @@ body{font-family:'Zen Maru Gothic','Hiragino Maru Gothic ProN','Meiryo',sans-ser
 .info-item{text-align:center;background:#fff;border-radius:16px;padding:8px 6px;flex:1;box-shadow:0 2px 8px rgba(80,110,80,.2);}
 .val{font-weight:700;font-size:17px;}
 .green{color:#3f8f5f;}.red{color:#c8442f;}.gray{color:#8a6d5b;}
+
+.item-card { display:flex; flex-direction:column; gap:6px; padding:2px 0 2px 14px; border-left:6px solid #86b080; }
+.item-card.lvl-danger { border-left-color:#c8442f; }
+.item-card.lvl-warning { border-left-color:#f08a24; }
+.item-card.lvl-unknown { border-left-color:#bdbdbd; }
+.item-name { font-size:18px; font-weight:700; color:#33302a; }
+.item-meta { font-size:13px; color:#6b665c; display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; }
+.badge.danger { background:#fbe6e2; } .badge.warning { background:#fdf0e1; } .badge.safe { background:#e6f2e9; }
+[class*="st-key-del_"] button { color:#c8442f !important; border-color:#efb7ab !important; }
+[class*="st-key-delok_"] button { background:#c8442f !important; color:#fff !important; border:none !important; }
 </style></head><body>
 <div class="mood" id="mood"></div>
 <div class="wrap">
@@ -1121,91 +1150,94 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
         def render_stock_table(food_type_label):
             items = fetch_items(status_filter=STATUS_STOCK, food_type_filter=food_type_label)
             if st.session_state.get("stock_sort") == "expiry":
-                # 文字列ではなく「残り日数」で並べる（YYYY-MM と YYYY-MM-DD が混在しても正しい）
                 items = sorted(items, key=sort_key_days)
             if not items:
-                st.info("在庫はありません。")
+                st.info("在庫はありません。「食材登録」タブから追加できます。")
                 return
 
             for item in items:
                 days_left = calc_days_left(item["expiry_date"])
-                level = judge_threshold(item["food_type"], days_left)
-                cls = level_css_class(level)
+                cls = level_css_class(judge_threshold(item["food_type"], days_left))
                 edit_key = f"editing_{item['id']}"
+                del_key = f"confirm_del_{item['id']}"
 
-                if st.session_state.get(edit_key):
-                    with st.container():
+                with st.container(border=True):
+                    if st.session_state.get(edit_key):
                         st.markdown(f"**{item['name']}** を編集中")
                         ec1, ec2 = st.columns(2)
                         with ec1:
                             new_name = st.text_input("食材名", value=item["name"], key=f"ename_{item['id']}")
                             cur = item["food_type"] if item["food_type"] in FOOD_TYPES else "一般食品"
-                            new_type = st.selectbox(
-                                "区分",
-                                FOOD_TYPES,
-                                index=FOOD_TYPES.index(cur),
-                                key=f"etype_{item['id']}",
-                            )
+                            new_type = st.selectbox("区分", FOOD_TYPES, index=FOOD_TYPES.index(cur),
+                                                    key=f"etype_{item['id']}")
                         with ec2:
-                            new_expiry = st.text_input(
-                                "賞味期限（YYYY-MM-DD または YYYY-MM）",
-                                value=item["expiry_date"],
-                                key=f"eexpiry_{item['id']}",
-                            )
-                            new_price = st.number_input(
-                                "金額（円）",
-                                min_value=0,
-                                value=int(item["price"]),
-                                key=f"eprice_{item['id']}",
-                            )
+                            new_expiry = st.text_input("賞味期限（YYYY-MM-DD または YYYY-MM）",
+                                                       value=item["expiry_date"], key=f"eexpiry_{item['id']}")
+                            new_price = st.number_input("金額（円）", min_value=0, value=int(item["price"]),
+                                                        key=f"eprice_{item['id']}")
                         sc1, sc2 = st.columns(2)
                         with sc1:
-                            if st.button("保存", key=f"save_{item['id']}"):
+                            if st.button("保存", key=f"save_{item['id']}", type="primary", use_container_width=True):
                                 expiry_clean = new_expiry.strip()
                                 if not new_name.strip():
                                     st.error("食材名を入力してください。")
                                 elif len(expiry_clean) not in (7, 10) or parse_expiry(expiry_clean) is None:
-                                    # 登録時と同じく YYYY-MM-DD / YYYY-MM の両方を受け付ける
                                     st.error("賞味期限は YYYY-MM-DD または YYYY-MM 形式で入力してください。")
                                 else:
                                     update_item(item["id"], new_name.strip(), new_type, expiry_clean, new_price)
                                     st.session_state[edit_key] = False
                                     st.rerun()
                         with sc2:
-                            if st.button("キャンセル", key=f"cancel_{item['id']}"):
+                            if st.button("キャンセル", key=f"cancel_{item['id']}", use_container_width=True):
                                 st.session_state[edit_key] = False
                                 st.rerun()
-                    st.write("---")
+                        continue
 
-                else:
-                    col1, col2, col3, col4, col5 = st.columns([3, 2, 2, 2, 4])
-                    with col1:
-                        st.write(f"**{TYPE_EMOJI.get(item['food_type'], '🍽️')} {item['name']}**")
+                    info_col, btn_col = st.columns([3, 2])
+                    with info_col:
                         st.markdown(
-                            f"<span class='badge {cls}'>あと {days_label(days_left)}</span>",
+                            f"<div class='item-card lvl-{cls}'>"
+                            f"<div class='item-name'>{TYPE_EMOJI.get(item['food_type'], '🍽️')} "
+                            f"{html.escape(item['name'])}</div>"
+                            f"<div class='item-meta'>"
+                            f"<span class='badge {cls}'>{days_label(days_left)}</span>"
+                            f"<span>期限 {html.escape(item['expiry_date'])}</span>"
+                            f"<span>{int(item['price']):,} 円</span>"
+                            f"</div></div>",
                             unsafe_allow_html=True,
                         )
-                    with col2:
-                        st.write(f"区分：{item['food_type']}")
-                    with col3:
-                        st.write(f"期限：{item['expiry_date']}")
-                    with col4:
-                        st.write(f"金額：{int(item['price'])} 円")
-                    with col5:
-                        c1, c2, c3 = st.columns(3)
-                        with c1:
-                            if st.button("消費", key=f"consume_{item['id']}"):
-                                update_status(item["id"], STATUS_CONSUMED)
-                                st.rerun()
-                        with c2:
-                            if st.button("廃棄", key=f"discard_{item['id']}"):
-                                update_status(item["id"], STATUS_DISCARDED)
-                                st.rerun()
-                        with c3:
-                            if st.button("編集", key=f"edit_{item['id']}"):
-                                st.session_state[edit_key] = True
-                                st.rerun()
-                    st.write("---")
+                    with btn_col:
+                        if st.session_state.get(del_key):
+                            st.caption(f"「{item['name']}」を削除しますか？履歴にも残りません")
+                            d1, d2 = st.columns(2)
+                            with d1:
+                                if st.button("削除する", key=f"delok_{item['id']}", use_container_width=True):
+                                    delete_item(item["id"])
+                                    st.session_state.pop(del_key, None)
+                                    st.session_state["toast_msg"] = f"「{item['name']}」を削除しました"
+                                    st.rerun()
+                            with d2:
+                                if st.button("やめる", key=f"delno_{item['id']}", use_container_width=True):
+                                    st.session_state[del_key] = False
+                                    st.rerun()
+                        else:
+                            b1, b2, b3, b4 = st.columns(4)
+                            with b1:
+                                if st.button("消費", key=f"consume_{item['id']}", use_container_width=True):
+                                    update_status(item["id"], STATUS_CONSUMED)
+                                    st.rerun()
+                            with b2:
+                                if st.button("廃棄", key=f"discard_{item['id']}", use_container_width=True):
+                                    update_status(item["id"], STATUS_DISCARDED)
+                                    st.rerun()
+                            with b3:
+                                if st.button("編集", key=f"edit_{item['id']}", use_container_width=True):
+                                    st.session_state[edit_key] = True
+                                    st.rerun()
+                            with b4:
+                                if st.button("削除", key=f"del_{item['id']}", use_container_width=True):
+                                    st.session_state[del_key] = True
+                                    st.rerun()
 
         with food_tab1:
             render_stock_table("一般食品")
