@@ -1202,7 +1202,7 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                             f"<div class='item-meta'>"
                             f"<span class='badge {cls}'>{days_label(days_left)}</span>"
                             f"<span>期限 {html.escape(item['expiry_date'])}</span>"
-                            f"<span>{int(item['price']):,} 円</span>"
+                            f"<span>&nbsp;｜&nbsp;{int(item['price']):,} 円</span>"
                             f"</div></div>",
                             unsafe_allow_html=True,
                         )
@@ -1331,7 +1331,9 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                 yaxis_title="金額（円）",
                 legend_title_text="",
             )
-            st.plotly_chart(fig_line, use_container_width=True)
+            fig_line.update_xaxes(dtick="M1", tickformat="%Y年%-m月")
+            st.plotly_chart(fig_line, use_container_width=True
+            )
         else:
             st.info("まだ消費・廃棄の履歴がありません。")
 
