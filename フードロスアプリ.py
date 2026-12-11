@@ -709,6 +709,15 @@ def main():
                 flex-wrap: nowrap !important; gap: 6px !important; }
         [data-testid="stHorizontalBlock"]:has([class*="st-key-consume_"]):not(:has(.item-card)) > div {
                 min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
+                .item-card { display:flex; flex-direction:column; gap:6px; padding:2px 0 2px 14px; border-left:6px solid #86b080; }
+        .item-card.lvl-danger { border-left-color:#c8442f; }
+        .item-card.lvl-warning { border-left-color:#f08a24; }
+        .item-card.lvl-unknown { border-left-color:#bdbdbd; }
+        .item-name { font-size:18px; font-weight:700; color:#33302a; }
+        .item-meta { font-size:13px; color:#6b665c; display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; }
+        .badge.danger { background:#fbe6e2; } .badge.warning { background:#fdf0e1; } .badge.safe { background:#e6f2e9; }
+        [class*="st-key-del_"] button { color:#c8442f !important; border-color:#efb7ab !important; }
+        [class*="st-key-delok_"] button { background:#c8442f !important; color:#fff !important; border:none !important; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1295,10 +1304,32 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                         recipe_text = generate_recipe_with_gemini(selected_items)
                     if recipe_text:
                         st.session_state["recipe_text"] = recipe_text
+                        st.session_state["recipe_item_ids"] = [
+                            i["id"] for i in selected_items if i["food_type"] != "調味料"
+                        ]
 
             if st.session_state.get("recipe_text"):
                 st.subheader("提案レシピ")
                 st.markdown(st.session_state["recipe_text"])
+                if st.button(
+                    "🍳 作った！使った食材を消費済みにする",
+                    key="cooked",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    ids = st.session_state.get("recipe_item_ids", [])
+                    for item_id in ids:
+                        update_status(item_id, STATUS_CONSUMED)
+                    st.session_state.pop("recipe_text", None)
+                    st.session_state.pop("recipe_item_ids", None)
+                    st.session_state["toast_msg"] = f"{len(ids)}件の食材を消費済みにしました"
+                    st.rerun()
+                st.download_button(
+                    "📄 レシピを保存",
+                    data=st.session_state["recipe_text"].encode("utf-8"),
+                    file_name=f"recipe_{today_jst():%Y%m%d}.txt",
+                    mime="text/plain",
+                )    
 
     # ===== 履歴・フードロス可視化タブ =====
     with tab_history:
