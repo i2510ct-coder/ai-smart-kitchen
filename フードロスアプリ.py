@@ -16,6 +16,16 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
+from zoneinfo import ZoneInfo
+
+JST = ZoneInfo("Asia/Tokyo")
+
+def today_jst():
+    return datetime.datetime.now(JST).date()
+
+def now_jst():
+    return datetime.datetime.now(JST).replace(tzinfo=None)
+
 
 load_dotenv()
 
@@ -194,7 +204,7 @@ def insert_item(food_type, name, expiry_date, price, status=STATUS_STOCK, closed
 
 def update_status(item_id, new_status):
     closed_at = (
-        datetime.datetime.now().isoformat(timespec="seconds")
+        now_jst().isoformat(timespec="seconds")
         if new_status != STATUS_STOCK
         else ""
     )
@@ -331,7 +341,7 @@ def calc_days_left(expiry_date_str: str):
     expiry = parse_expiry(expiry_date_str)
     if expiry is None:
         return None
-    return (expiry - datetime.date.today()).days
+    return (expiry - today_jst()).days
 
 
 def judge_threshold(food_type: str, days_left) -> str:
@@ -389,7 +399,7 @@ def analyze_image_with_gemini(image_bytes: bytes, mime_type: str = "image/jpeg")
 
     prompt = f"""
 画像に写っているパッケージや賞味期限の表示から、食材名・価格・区分・賞味期限を読み取ってください。
-「5月20日」などの表現は、今年（現在{datetime.date.today().year}年）または来年の日付として YYYY-MM-DD に変換してください。
+「5月20日」などの表現は、今年（現在{today_jst().year}年）または来年の日付として YYYY-MM-DD に変換してください。
 """
     valid_mime_types = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
     if mime_type not in valid_mime_types:
@@ -419,7 +429,7 @@ def analyze_audio_with_gemini(audio_bytes: bytes, mime_type: str = "audio/wav"):
 
     prompt = f"""
 音声の内容（日本語）から、発話されている食材名、価格、区分、賞味期限を特定してください。
-「5月20日」などの表現は、今年（現在{datetime.date.today().year}年）または来年の日付として YYYY-MM-DD に変換してください。
+「5月20日」などの表現は、今年（現在{today_jst().year}年）または来年の日付として YYYY-MM-DD に変換してください。
 """
     audio_part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
     try:
@@ -581,8 +591,8 @@ def shrink_image(image_bytes: bytes, mime_type: str, max_side: int = 1600):
 # ===== デモデータ =====
 def seed_demo_data():
     """在庫（期限が近い/切れ/余裕あり）と、過去の消費・廃棄の履歴を投入する。"""
-    today = datetime.date.today()
-    now = datetime.datetime.now()
+    today = today_jst()
+    now = now_jst()
 
     stock = [
         ("一般食品", "牛乳", today + datetime.timedelta(days=1), 198),
@@ -695,6 +705,10 @@ def main():
         [data-testid="stExpander"] { background: #fff; border-radius: 18px; border: 2px solid #dfe8d8; }
         div[data-testid="stAlert"] { border-radius: 18px; }
         input, textarea, [data-baseweb="select"] > div { border-radius: 14px !important; }
+        [data-testid="stHorizontalBlock"]:has([class*="st-key-consume_"]):not(:has(.item-card)) {
+                flex-wrap: nowrap !important; gap: 6px !important; }
+        [data-testid="stHorizontalBlock"]:has([class*="st-key-consume_"]):not(:has(.item-card)) > div {
+                min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -733,7 +747,7 @@ def main():
         st.download_button(
             "CSVでダウンロード",
             data=export_items_csv(),
-            file_name=f"inventory_{datetime.date.today():%Y%m%d}.csv",
+            file_name=f"inventory_{today_jst():%Y%m%d}.csv",
             mime="text/csv",
             use_container_width=True,
         )
@@ -995,7 +1009,7 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
 
         # ── 3. 賞味期限 ──
         st.subheader("3. 賞味期限")
-        today = datetime.date.today()
+        today = today_jst()
         if food_type == "一般食品":
             default_date_str = (today + datetime.timedelta(days=7)).strftime("%Y-%m-%d")
             if prefill.get("expiry_date"):
@@ -1221,7 +1235,7 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                                     st.session_state[del_key] = False
                                     st.rerun()
                         else:
-                            b1, b2, b3, b4 = st.columns(4)
+                            b1, b2, b3 = st.columns([2, 2, 1])
                             with b1:
                                 if st.button("消費", key=f"consume_{item['id']}", use_container_width=True):
                                     update_status(item["id"], STATUS_CONSUMED)
@@ -1231,13 +1245,13 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                                     update_status(item["id"], STATUS_DISCARDED)
                                     st.rerun()
                             with b3:
-                                if st.button("編集", key=f"edit_{item['id']}", use_container_width=True):
-                                    st.session_state[edit_key] = True
-                                    st.rerun()
-                            with b4:
-                                if st.button("削除", key=f"del_{item['id']}", use_container_width=True):
-                                    st.session_state[del_key] = True
-                                    st.rerun()
+                                with st.popover("⋯", use_container_width=True):
+                                    if st.button("✏️ 編集", key=f"edit_{item['id']}", use_container_width=True):
+                                        st.session_state[edit_key] = True
+                                        st.rerun()
+                                    if st.button("🗑 削除", key=f"del_{item['id']}", use_container_width=True):
+                                        st.session_state[del_key] = True
+                                        st.rerun()
 
         with food_tab1:
             render_stock_table("一般食品")
@@ -1280,8 +1294,11 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                     with st.spinner("レシピを生成中..."):
                         recipe_text = generate_recipe_with_gemini(selected_items)
                     if recipe_text:
-                        st.subheader("提案レシピ")
-                        st.write(recipe_text)
+                        st.session_state["recipe_text"] = recipe_text
+
+            if st.session_state.get("recipe_text"):
+                st.subheader("提案レシピ")
+                st.markdown(st.session_state["recipe_text"])
 
     # ===== 履歴・フードロス可視化タブ =====
     with tab_history:
