@@ -20,8 +20,10 @@ from zoneinfo import ZoneInfo
 
 JST = ZoneInfo("Asia/Tokyo")
 
+
 def today_jst():
     return datetime.datetime.now(JST).date()
+
 
 def now_jst():
     return datetime.datetime.now(JST).replace(tzinfo=None)
@@ -76,6 +78,17 @@ STATUS_DISCARDED = "廃棄"
 
 
 # ===== Gemini 構造化出力用のスキーマ =====
+class InventoryItemSchema(BaseModel):
+    name: str = Field(description="食材名（日本語）")
+    price: int = Field(description="数値（不明なら 0）")
+    food_type: str = Field(
+        description="'一般食品' または '防災食' または '調味料' のいずれか"
+    )
+    expiry_date: str = Field(
+        description="'YYYY-MM-DD' 形式の賞味期限（日付が読めない・不明な場合は空文字）"
+    )
+
+
 class ReceiptItemSchema(BaseModel):
     name: str = Field(description="食材名（日本語。レシートの略称は一般的な名前に直す）")
     price: int = Field(description="1個あたりの金額（値引き後）。不明なら 0")
@@ -85,6 +98,7 @@ class ReceiptItemSchema(BaseModel):
 
 class ReceiptSchema(BaseModel):
     items: list[ReceiptItemSchema]
+
 
 # ===== DB（Supabase の設定があればそちら。無ければローカル SQLite） =====
 ITEM_KEYS = ["id", "food_type", "name", "expiry_date", "price", "status", "closed_at"]
@@ -242,6 +256,7 @@ def update_item(item_id, name, food_type, expiry_date, price):
         conn.close()
     _load_all_rows.clear()
 
+
 def delete_item(item_id):
     """入力ミスなどで1件だけ完全に削除する（履歴にも残らない）。"""
     if USE_SUPABASE:
@@ -252,6 +267,7 @@ def delete_item(item_id):
         conn.commit()
         conn.close()
     _load_all_rows.clear()
+
 
 def delete_all_items():
     if USE_SUPABASE:
@@ -445,6 +461,7 @@ def analyze_audio_with_gemini(audio_bytes: bytes, mime_type: str = "audio/wav"):
         st.error(f"音声解析に失敗しました。手動で入力してください。エラー: {e}")
         return None
 
+
 def analyze_receipt_with_gemini(image_bytes: bytes, mime_type: str = "image/jpeg"):
     """レシートから食品を一覧で読み取る。失敗したら None、食品が無ければ空リスト。"""
     client = get_gemini_client()
@@ -458,6 +475,7 @@ def analyze_receipt_with_gemini(image_bytes: bytes, mime_type: str = "image/jpeg
 - 同じ商品を複数買っている場合は、個数分の行に分け、金額は1個あたりにしてください。
 - 「ﾓﾔｼ」「国産鶏ﾑﾈ」のような略称は、「もやし」「鶏むね肉」のような一般的な食材名に直してください。
 - 賞味期限はレシートに書かれていないので、今日買った場合の一般的な目安を推定してください。
+  迷う場合は短めに見積もってください（肉・魚・惣菜は特に短めに）。
   一般食品は 'YYYY-MM-DD'、防災食・調味料は 'YYYY-MM' の形式にしてください。
 """
     # レシートは文字が細かいので、少し大きめのまま送る
@@ -476,6 +494,7 @@ def analyze_receipt_with_gemini(image_bytes: bytes, mime_type: str = "image/jpeg
     except Exception as e:
         st.error(f"レシートの解析に失敗しました。もう一度撮影してください。エラー: {e}")
         return None
+
 
 def generate_recipe_with_gemini(selected_items):
     """レシピ生成。失敗してもアプリが落ちないよう、エラー文を返す。"""
@@ -739,7 +758,7 @@ def main():
                 flex-wrap: nowrap !important; gap: 6px !important; }
         [data-testid="stHorizontalBlock"]:has([class*="st-key-consume_"]):not(:has(.item-card)) > div {
                 min-width: 0 !important; width: auto !important; flex: 1 1 0 !important; }
-                .item-card { display:flex; flex-direction:column; gap:6px; padding:2px 0 2px 14px; border-left:6px solid #86b080; }
+        .item-card { display:flex; flex-direction:column; gap:6px; padding:2px 0 2px 14px; border-left:6px solid #86b080; }
         .item-card.lvl-danger { border-left-color:#c8442f; }
         .item-card.lvl-warning { border-left-color:#f08a24; }
         .item-card.lvl-unknown { border-left-color:#bdbdbd; }
@@ -923,16 +942,6 @@ body{font-family:'Zen Maru Gothic','Hiragino Maru Gothic ProN','Meiryo',sans-ser
 .info-item{text-align:center;background:#fff;border-radius:16px;padding:8px 6px;flex:1;box-shadow:0 2px 8px rgba(80,110,80,.2);}
 .val{font-weight:700;font-size:17px;}
 .green{color:#3f8f5f;}.red{color:#c8442f;}.gray{color:#8a6d5b;}
-
-.item-card { display:flex; flex-direction:column; gap:6px; padding:2px 0 2px 14px; border-left:6px solid #86b080; }
-.item-card.lvl-danger { border-left-color:#c8442f; }
-.item-card.lvl-warning { border-left-color:#f08a24; }
-.item-card.lvl-unknown { border-left-color:#bdbdbd; }
-.item-name { font-size:18px; font-weight:700; color:#33302a; }
-.item-meta { font-size:13px; color:#6b665c; display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; }
-.badge.danger { background:#fbe6e2; } .badge.warning { background:#fdf0e1; } .badge.safe { background:#e6f2e9; }
-[class*="st-key-del_"] button { color:#c8442f !important; border-color:#efb7ab !important; }
-[class*="st-key-delok_"] button { background:#c8442f !important; color:#fff !important; border:none !important; }
 </style></head><body>
 <div class="mood" id="mood"></div>
 <div class="wrap">
@@ -1030,7 +1039,7 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                              type="primary", use_container_width=True):
                     rows, bad = [], []
                     for _, r in edited.iterrows():
-                        if r["register"] is False:
+                        if r["register"] == False:  # 表の値は numpy の真偽値なので == で比べる
                             continue
                         name_r = _cell(r["name"])
                         ft = r["food_type"] if r["food_type"] in FOOD_TYPES else "一般食品"
@@ -1244,11 +1253,15 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
         # ── 登録ボタン（st.stop() は使わず、他のタブの描画を止めない） ──
         if st.button("✅ この内容で登録する", key="manual_register", type="primary"):
             error_msg = None
+            expiry_clean = expiry_date_str.strip()
             if not name.strip():
                 error_msg = "食材名を入力してください。"
             else:
                 try:
-                    datetime.datetime.strptime(expiry_date_str.strip(), expiry_fmt)
+                    # 2026-1-5 のようなゼロ埋めなしの日付も弾く（編集時のチェックとそろえる）
+                    if len(expiry_clean) != len(expiry_hint):
+                        raise ValueError
+                    datetime.datetime.strptime(expiry_clean, expiry_fmt)
                 except ValueError:
                     error_msg = f"賞味期限の形式が正しくありません。{expiry_hint} で入力してください。"
 
@@ -1258,7 +1271,7 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                 insert_item(
                     food_type=food_type,
                     name=name.strip(),
-                    expiry_date=expiry_date_str.strip(),
+                    expiry_date=expiry_clean,
                     price=price,
                     status=STATUS_STOCK,
                 )
@@ -1450,7 +1463,7 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                     data=st.session_state["recipe_text"].encode("utf-8"),
                     file_name=f"recipe_{today_jst():%Y%m%d}.txt",
                     mime="text/plain",
-                )    
+                )
 
     # ===== 履歴・フードロス可視化タブ =====
     with tab_history:
@@ -1501,8 +1514,7 @@ document.getElementById('safe-list').innerHTML=d.safe_names.map(n=>'✅'+n).join
                 legend_title_text="",
             )
             fig_line.update_xaxes(dtick="M1", tickformat="%Y年%-m月")
-            st.plotly_chart(fig_line, use_container_width=True
-            )
+            st.plotly_chart(fig_line, use_container_width=True)
         else:
             st.info("まだ消費・廃棄の履歴がありません。")
 
